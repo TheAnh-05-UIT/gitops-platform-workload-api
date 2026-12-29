@@ -161,11 +161,10 @@ jobs:
   publish:
     name: Publish image
     needs: [build, scan]
-    # Only the activation merge from this protected base can request publication.
+    # Every condition must hold. Re-running the failed jobs of a run is allowed: the same
+    # archive is reused, and an existing tag is accepted only when it holds the same image.
     if: >-
       github.event_name == 'push' &&
-      github.event.before == '5ebc4882e4c680dfd7166f073bc34c38c2332c41' &&
-      github.run_attempt == '1' &&
       github.ref == 'refs/heads/main' &&
       github.ref_protected &&
       github.repository == 'TheAnh-05-UIT/gitops-platform-workload-api' &&
@@ -224,14 +223,19 @@ jobs:
           EXPECTED_IMAGE_ID: ${{ needs.build.outputs.image_id }}
         run: |
           [[ -n "$GHCR_TOKEN" && -n "$GHCR_PUBLISHER" ]]
-          python3 -B scripts/publication_receipt.py check-absent
-          printf '%s' "$GHCR_TOKEN" |
-            docker login ghcr.io --username "$GHCR_PUBLISHER" --password-stdin
-          printf 'push_started=true\n' >> "$GITHUB_OUTPUT"
-          env -u GHCR_TOKEN docker push --platform linux/amd64 "$IMAGE" | tee "$RUNNER_TEMP/push.log"
+          published=$(python3 -B scripts/publication_receipt.py check-tag --image-id "$EXPECTED_IMAGE_ID")
+          if [[ "$published" == absent ]]; then
+            printf '%s' "$GHCR_TOKEN" |
+              docker login ghcr.io --username "$GHCR_PUBLISHER" --password-stdin
+            printf 'push_started=true\n' >> "$GITHUB_OUTPUT"
+            env -u GHCR_TOKEN docker push --platform linux/amd64 "$IMAGE" | tee "$RUNNER_TEMP/push.log"
+            evidence=(--push-log "$RUNNER_TEMP/push.log")
+          else
+            evidence=(--existing-digest "$published")
+          fi
           python3 -B scripts/publication_receipt.py record \
             --archive "$RUNNER_TEMP/tested-image/workload-image.tar" \
-            --push-log "$RUNNER_TEMP/push.log" \
+            "${evidence[@]}" \
             --archive-sha "$EXPECTED_ARCHIVE_SHA" --image-id "$EXPECTED_IMAGE_ID" \
             --scanner-version "$TRIVY_VERSION" \
             --output "$RUNNER_TEMP/publication-receipt.json"
@@ -249,5 +253,5 @@ jobs:
         if: ${{ failure() && steps.publication.outputs.push_started == 'true' }}
         shell: bash
         run: |
-          printf 'Publication did not complete for `%s` in run %s attempt %s. The tag may exist. Do not republish or promote. Reconcile the original run and receipt.\n' \
+          printf 'Publication did not complete for `%s` in run %s attempt %s. The tag may exist. Do not promote it yet. Use Re-run failed jobs: the same image is checked and its receipt is written.\n' \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"

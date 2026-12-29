@@ -1,4 +1,7 @@
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -32,12 +35,58 @@ class WorkflowSecurityTests(unittest.TestCase):
                 self.assertNotIn("docker login", str(job))
         self.assertFalse(any("docker build" in step.get("run", "") for step in publish["steps"]))
 
-    def test_preview_stays_disabled_and_read_only_during_hosted_review(self):
-        preview = yaml.load(Path(".github/workflows/promotion-preview.yml").read_bytes(),
-                            Loader=yaml.BaseLoader)
-        self.assertEqual(set(preview["on"]), {"workflow_dispatch"})
-        self.assertEqual(set(preview["permissions"].values()), {"read"})
-        self.assertTrue(preview["jobs"]["preview"]["if"].startswith("false &&"))
+    def test_repository_holds_no_credential_for_the_config_repository(self):
+        workflows = sorted(path.name for path in Path(".github/workflows").iterdir())
+        self.assertEqual(workflows, ["ci.yml"])
+        text = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"GHCR_PUBLISH_TOKEN"})
+        self.assertNotRegex(text, r"(?i)gitops-platform-config|create-github-app-token|private[-_]key")
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        for name, job in self.jobs.items():
+            self.assertIn(job.get("permissions", {"contents": "read"}), ({"contents": "read"},), name)
+
+    def publishes(self, **changes):
+        """Evaluate the publish condition, which must stay a plain conjunction."""
+        facts = {
+            "github.event_name": "push", "github.ref": "refs/heads/main", "github.ref_protected": "true",
+            "github.repository": "TheAnh-05-UIT/gitops-platform-workload-api", "needs.build.result": "success",
+            "needs.scan.result": "success", "needs.scan.outputs.trivy_outcome": "success",
+        } | changes
+        for term in re.split(r"\s*&&\s*", self.jobs["publish"]["if"].strip()):
+            match = re.fullmatch(r"([\w.]+)(?: == '([^']*)')?", term)
+            self.assertIsNotNone(match, f"Unsupported publish condition: {term}")
+            if facts[match[1]] != (match[2] if match[2] is not None else "true"):
+                return False
+        return True
+
+    def test_publish_condition_refuses_every_untrusted_context(self):
+        self.assertTrue(self.publishes())
+        for change in (
+            {"github.event_name": "pull_request"}, {"github.event_name": "workflow_dispatch"},
+            {"github.ref": "refs/heads/topic"}, {"github.ref": "refs/tags/v1"}, {"github.ref_protected": "false"},
+            {"github.repository": "someone/fork"}, {"needs.build.result": "failure"},
+            {"needs.scan.result": "failure"}, {"needs.scan.result": "skipped"}, {"needs.scan.result": "cancelled"},
+            {"needs.scan.outputs.trivy_outcome": "failure"}, {"needs.scan.outputs.trivy_outcome": "skipped"},
+            {"needs.scan.outputs.trivy_outcome": ""},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(self.publishes(**{key: value for key, value in change.items()}))
+
+    @unittest.skipIf(sys.platform == "win32", "Runs the workflow step with bash")
+    def test_publish_step_stops_without_the_protected_environment(self):
+        """Without the environment its secret is empty, so nothing may reach Docker."""
+        self.assertEqual(self.jobs["publish"]["environment"], "workload-publication")
+        step = next(item for item in self.jobs["publish"]["steps"] if item.get("id") == "publication")
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("docker", "python3"):
+                stub = Path(directory) / name
+                stub.write_text(f'#!/bin/sh\necho {name} >> "{directory}/called"\n', encoding="utf-8")
+                stub.chmod(0o755)
+            for token, user in (("", "publisher"), ("token", "")):
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], capture_output=True, env={
+                    "PATH": f"{directory}:/usr/bin:/bin", "GHCR_TOKEN": token, "GHCR_PUBLISHER": user})
+                self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((Path(directory) / "called").exists())
 
     def test_failed_or_skipped_scan_cannot_reach_publish(self):
         scan = self.jobs["scan"]
@@ -48,8 +97,6 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(scan["permissions"], {"contents": "read"})
         self.assertEqual(set(publish["needs"]), {"build", "scan"})
         self.assertEqual(set(re.split(r"\s*&&\s*", publish["if"])), {
-            "github.event.before == '5ebc4882e4c680dfd7166f073bc34c38c2332c41'",
-            "github.run_attempt == '1'",
             "github.event_name == 'push'",
             "github.ref == 'refs/heads/main'",
             "github.ref_protected",
@@ -116,7 +163,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(push["id"], "publication")
         command = push["run"]
         self.assertEqual(command.count("docker push "), 1)
-        self.assertLess(command.index("check-absent"), command.index("push_started=true"))
+        self.assertLess(command.index("check-tag"), command.index("push_started=true"))
         self.assertLess(command.index("push_started=true"), command.index("docker push "))
         self.assertLess(command.index("docker push "), command.index("publication_receipt.py record"))
         self.assertEqual(upload["with"]["name"], "publication-receipt-${{ github.run_attempt }}")
@@ -125,7 +172,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", upload)
         self.assertEqual(report["if"], "${{ failure() && steps.publication.outputs.push_started == 'true' }}")
         self.assertNotIn("env", report)
-        self.assertIn("Do not republish or promote", report["run"])
+        self.assertIn("Do not promote it yet", report["run"])
 
     def test_pr_job_installs_app_dependencies_before_running_tests(self):
         commands = [step["run"] for step in self.jobs["validate-pr"]["steps"] if "run" in step]

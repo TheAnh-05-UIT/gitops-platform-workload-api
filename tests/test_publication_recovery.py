@@ -165,16 +165,40 @@ class ReceiptRecoveryTests(unittest.TestCase):
                 self.assertEqual(opener.call_count, len(responses))
                 sleep.assert_not_called()
 
-    def test_collision_is_refused_even_if_existing_manifest_matches_expected(self):
-        for registry in (manifest()[1], manifest(annotations={"release": "different"})[1]):
-            with self.subTest(digest=registry.headers["Docker-Content-Digest"]):
-                code, output, opener, sleep = self.invoke(["check-absent"], [token(), registry])
-                self.assertEqual(code, 1, output)
-                self.assertIn("Source tag already exists", output)
-                self.assertIn("without republishing", output)
-                self.assertEqual(opener.call_count, 2)
-                self.assertFalse(self.receipt.exists())
-                sleep.assert_not_called()
+    def check_tag(self, responses, image_id=IMAGE_ID):
+        return self.invoke(["check-tag", "--image-id", image_id], responses)
+
+    def test_free_tag_can_be_published(self):
+        code, output, _, _ = self.check_tag([token(), unavailable(404)])
+        self.assertEqual((code, output), (0, "absent\n"))
+
+    def test_rerun_accepts_the_same_image_and_writes_its_receipt_without_a_push(self):
+        self.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        code, output, opener, _ = self.check_tag([token(), manifest()[1], token(), manifest()[1]])
+        self.assertEqual((code, output), (0, self.digest + "\n"))
+        self.assertTrue(all(call.args[0].get_method() == "GET" for call in opener.call_args_list))
+        code, output, _, _ = self.invoke([
+            "record", "--existing-digest", self.digest, "--output", str(self.receipt), "--archive", str(self.archive),
+            "--archive-sha", self.archive_sha, "--image-id", IMAGE_ID, "--scanner-version", "v0.76.2",
+        ], [token(), manifest()[1], manifest()[1]])
+        self.assertEqual(code, 0, output)
+        result = json.loads(self.receipt.read_bytes())
+        self.assertEqual((result["digest"], result["run_attempt"]), (self.digest, 2))
+
+    def test_occupied_tag_with_another_image_is_refused(self):
+        other = "sha256:" + "b" * 64
+        code, output, opener, sleep = self.check_tag([token(), manifest(other)[1], token(), manifest(other)[1]])
+        self.assertEqual(code, 1, output)
+        self.assertIn("already holds a different image", output)
+        self.assertFalse(self.receipt.exists())
+        self.assertTrue(all(call.args[0].get_method() == "GET" for call in opener.call_args_list))
+        sleep.assert_not_called()
+
+    def test_unreadable_registry_is_not_mistaken_for_a_free_tag(self):
+        for response in (unavailable(401), unavailable(503)):
+            code, output, _, _ = self.check_tag([token(), response])
+            self.assertEqual(code, 1, output)
+            self.assertNotIn("absent", output)
 
     def test_mismatched_or_unconfirmed_push_log_fails_before_registry(self):
         for log in ("", f"{'f' * 40}: digest: {self.digest} size: 123\n"):
@@ -188,10 +212,10 @@ class ReceiptRecoveryTests(unittest.TestCase):
     def test_unauthorized_workflow_context_is_refused_before_registry(self):
         original = self.environ
         for overrides, reason in (
-            ({"GITHUB_RUN_ATTEMPT": "2"}, "requires the original attempt"),
-            ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, "requires the original attempt"),
-            ({"GITHUB_WORKFLOW_SHA": "f" * 40}, "requires the original attempt"),
-            ({"GITHUB_REF_PROTECTED": "false"}, "requires the original attempt"),
+            ({"GITHUB_RUN_ATTEMPT": "0"}, "Missing trusted workflow run identity"),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, "requires the protected main publication workflow"),
+            ({"GITHUB_WORKFLOW_SHA": "f" * 40}, "requires the protected main publication workflow"),
+            ({"GITHUB_REF_PROTECTED": "false"}, "requires the protected main publication workflow"),
             ({"GITHUB_RUN_ID": "0"}, "Missing trusted workflow run identity"),
             ({"GHCR_TOKEN": ""}, "Missing GHCR publisher authentication"),
         ):
