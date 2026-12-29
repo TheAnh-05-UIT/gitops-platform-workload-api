@@ -16,8 +16,9 @@ from scripts.publication_receipt import (
 SHA = "a" * 40
 DIGEST = "sha256:" + "b" * 64
 REPO = "TheAnh-05-UIT/gitops-platform-workload-api"
+IMAGE = f"ghcr.io/{REPO.lower()}"
 ENV = {
-    "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "42",
+    "IMAGE_REPOSITORY": IMAGE, "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
     "GITHUB_REF_PROTECTED": "true", "GITHUB_WORKFLOW_SHA": SHA,
     "GITHUB_WORKFLOW_REF": f"{REPO}/.github/workflows/ci.yml@refs/heads/main",
@@ -26,7 +27,7 @@ ENV = {
 
 class PublicationReceiptTests(unittest.TestCase):
     def test_saved_config_identity_is_separate_from_the_local_image_index(self):
-        tag = "workload-api-candidate:" + SHA
+        tag = "service-candidate:" + SHA
         for arch, tags, matches in (("amd64", [tag], True), ("arm64", [tag], False),
                                     ("amd64", ["unrelated:latest"], False)):
             with self.subTest(arch=arch, tags=tags), tempfile.TemporaryDirectory() as directory:
@@ -51,7 +52,7 @@ class PublicationReceiptTests(unittest.TestCase):
         opener = Mock()
         for actor, credential in (("", "synthetic"), ("publisher", "")):
             with self.subTest(actor=actor), self.assertRaisesRegex(PublicationError, "Missing GHCR"):
-                Registry(actor, credential, opener=opener)
+                Registry(IMAGE, actor, credential, opener=opener)
         opener.assert_not_called()
 
     def test_verified_receipt_has_immutable_workflow_identity(self):
@@ -90,7 +91,7 @@ class PublicationReceiptTests(unittest.TestCase):
             response(b'{"token":"synthetic"}'), response(raw, metadata),
             response(raw + b"tampered", metadata), missing, denied,
         ])
-        registry = Registry("fixture", "synthetic", opener=opener)
+        registry = Registry(IMAGE, "fixture", "synthetic", opener=opener)
         self.assertEqual(registry.manifest(SHA), (digest, MEDIA_TYPES[0]))
         with self.assertRaises(PublicationError):
             registry.manifest(SHA)

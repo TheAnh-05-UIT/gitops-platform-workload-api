@@ -1,0 +1,31 @@
+name: Release orders API
+
+on:
+  push:
+    branches: [main]
+    paths: [services/orders-api/**, scripts/publication_receipt.py, .github/workflows/orders-api.yml, .github/workflows/release-service.yml]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit and database tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - run: bash services/orders-api/test.sh
+
+  release:
+    needs: test
+    uses: ./.github/workflows/release-service.yml
+    with:
+      service: orders-api
+      image-repository: ghcr.io/theanh-05-uit/gitops-platform-orders-api
+      context: services/orders-api
+      smoke-script: services/orders-api/smoke.sh
+    secrets: inherit
