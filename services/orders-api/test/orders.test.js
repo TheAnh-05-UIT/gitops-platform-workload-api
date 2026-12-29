@@ -1,5 +1,6 @@
 // These tests need PostgreSQL. Run them with test.sh.
 import assert from 'node:assert/strict';
+import { get } from 'node:http';
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,4 +100,13 @@ test('a lost database fails readiness and requests, but not liveness', async () 
   assert.equal((await fetch(`${base}/orders`)).status, 500);
   app.close();
   await offline.end();
+});
+
+test('an unusual path gets an answer and does not stop the process', async () => {
+  for (const path of ['//', '//[', '/orders?limit=1', '*']) {
+    const status = await new Promise((resolve, reject) => {
+      get({ port: server.address().port, path, agent: false }, (response) => resolve(response.resume().statusCode)).on('error', reject);
+    });
+    assert.equal(status, path.startsWith('/orders') ? 200 : 404, path);
+  }
 });
