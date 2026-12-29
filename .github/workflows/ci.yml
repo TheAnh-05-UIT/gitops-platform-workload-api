@@ -215,6 +215,7 @@ jobs:
           docker tag "$source_image" "$image"
           printf 'IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
       - name: Publish image to GHCR
+        id: publication
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
@@ -226,13 +227,15 @@ jobs:
           python3 -B scripts/publication_receipt.py check-absent
           printf '%s' "$GHCR_TOKEN" |
             docker login ghcr.io --username "$GHCR_PUBLISHER" --password-stdin
+          printf 'push_started=true\n' >> "$GITHUB_OUTPUT"
           env -u GHCR_TOKEN docker push --platform linux/amd64 "$IMAGE" | tee "$RUNNER_TEMP/push.log"
           python3 -B scripts/publication_receipt.py record \
+            --archive "$RUNNER_TEMP/tested-image/workload-image.tar" \
             --push-log "$RUNNER_TEMP/push.log" \
             --archive-sha "$EXPECTED_ARCHIVE_SHA" --image-id "$EXPECTED_IMAGE_ID" \
             --scanner-version "$TRIVY_VERSION" \
             --output "$RUNNER_TEMP/publication-receipt.json"
-          printf 'Published image: `%s`\n' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Verified registry manifest for `%s`. Receipt upload pending.\n' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload verified publication receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -241,3 +244,10 @@ jobs:
           path: ${{ runner.temp }}/publication-receipt.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Report incomplete publication
+        if: ${{ failure() && steps.publication.outputs.push_started == 'true' }}
+        shell: bash
+        run: |
+          printf 'Publication did not complete for `%s` in run %s attempt %s. The tag may exist. Do not republish or promote. Reconcile the original run and receipt.\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"

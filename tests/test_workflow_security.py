@@ -103,6 +103,29 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("archive-config-digest", publish["Load the scanned image"]["run"])
         self.assertIn('[[ "$actual" == "$EXPECTED_IMAGE_ID" ]]', publish["Load the scanned image"]["run"])
         self.assertIn("docker push --platform linux/amd64", publish["Publish image to GHCR"]["run"])
+        self.assertIn('--archive "$RUNNER_TEMP/tested-image/workload-image.tar"',
+                      publish["Publish image to GHCR"]["run"])
+
+    def test_incomplete_publication_reports_without_retrying_push_or_upload(self):
+        publish = self.jobs["publish"]
+        steps = {step.get("name"): step for step in publish["steps"]}
+        push = steps["Publish image to GHCR"]
+        upload = steps["Upload verified publication receipt"]
+        report = steps["Report incomplete publication"]
+        self.assertEqual(publish["permissions"], {"contents": "read"})
+        self.assertEqual(push["id"], "publication")
+        command = push["run"]
+        self.assertEqual(command.count("docker push "), 1)
+        self.assertLess(command.index("check-absent"), command.index("push_started=true"))
+        self.assertLess(command.index("push_started=true"), command.index("docker push "))
+        self.assertLess(command.index("docker push "), command.index("publication_receipt.py record"))
+        self.assertEqual(upload["with"]["name"], "publication-receipt-${{ github.run_attempt }}")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertNotIn("overwrite", upload["with"])
+        self.assertNotIn("continue-on-error", upload)
+        self.assertEqual(report["if"], "${{ failure() && steps.publication.outputs.push_started == 'true' }}")
+        self.assertNotIn("env", report)
+        self.assertIn("Do not republish or promote", report["run"])
 
     def test_pr_job_installs_app_dependencies_before_running_tests(self):
         commands = [step["run"] for step in self.jobs["validate-pr"]["steps"] if "run" in step]
