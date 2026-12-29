@@ -8,9 +8,14 @@ from pathlib import Path
 import yaml
 
 
+RELEASE = Path(".github/workflows/release-service.yml")
+
+
 class WorkflowSecurityTests(unittest.TestCase):
     def setUp(self):
-        self.workflow = yaml.load(Path(".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+        self.workflow = yaml.load(RELEASE.read_bytes(), Loader=yaml.BaseLoader)
+        self.callers = {path.name: yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
+                        for path in sorted(RELEASE.parent.iterdir()) if path != RELEASE}
         self.jobs = self.workflow["jobs"]
 
     def test_publication_uses_only_the_dedicated_credential_on_the_protected_path(self):
@@ -22,8 +27,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("github.event_name == 'push'", publish["if"])
         self.assertIn("github.ref == 'refs/heads/main'", publish["if"])
         self.assertIn("github.ref_protected", publish["if"])
-        self.assertIn("github.repository == 'TheAnh-05-UIT/gitops-platform-workload-api'", publish["if"])
-        self.assertEqual(self.workflow["on"]["push"]["branches"], ["main"])
+        self.assertIn("github.repository_owner == 'TheAnh-05-UIT'", publish["if"])
+        self.assertEqual(set(self.workflow["on"]), {"workflow_call"})
         self.assertEqual(publish["environment"], "workload-publication")
         self.assertEqual(next(step["env"]["GHCR_TOKEN"] for step in publish["steps"]
                               if step.get("name") == "Publish image to GHCR"),
@@ -36,20 +41,39 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertFalse(any("docker build" in step.get("run", "") for step in publish["steps"]))
 
     def test_repository_holds_no_credential_for_the_config_repository(self):
-        workflows = sorted(path.name for path in Path(".github/workflows").iterdir())
-        self.assertEqual(workflows, ["ci.yml"])
-        text = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+        text = "\n".join(path.read_text(encoding="utf-8") for path in RELEASE.parent.iterdir())
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"GHCR_PUBLISH_TOKEN"})
         self.assertNotRegex(text, r"(?i)gitops-platform-config|create-github-app-token|private[-_]key")
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         for name, job in self.jobs.items():
             self.assertIn(job.get("permissions", {"contents": "read"}), ({"contents": "read"},), name)
 
+    def test_each_service_needs_only_a_short_caller(self):
+        self.assertEqual(set(self.callers), {"ci.yml", "orders-api.yml"})
+        names = set()
+        for filename, caller in self.callers.items():
+            with self.subTest(workflow=filename):
+                self.assertEqual(set(caller["on"]), {"push", "pull_request"})
+                self.assertEqual(caller["on"]["push"]["branches"], ["main"])
+                self.assertIn(f".github/workflows/{filename}", caller["on"]["push"]["paths"])
+                self.assertIn(RELEASE.as_posix(), caller["on"]["push"]["paths"])
+                self.assertEqual(caller["permissions"], {"contents": "read"})
+                self.assertEqual(set(caller["jobs"]), {"test", "release"})
+                release = caller["jobs"]["release"]
+                # The guard requires this job name and refuses a run without the tests.
+                self.assertEqual(set(release), {"needs", "uses", "with", "secrets"})
+                self.assertEqual((release["needs"], release["uses"]), ("test", f"./{RELEASE.as_posix()}"))
+                self.assertTrue(Path(release["with"]["smoke-script"]).is_file())
+                self.assertTrue((Path(release["with"]["context"]) / "Dockerfile").is_file())
+                self.assertNotIn("continue-on-error", caller["jobs"]["test"])
+                names.add(release["with"]["image-repository"])
+        self.assertEqual(len(names), len(self.callers))
+
     def publishes(self, **changes):
         """Evaluate the publish condition, which must stay a plain conjunction."""
         facts = {
             "github.event_name": "push", "github.ref": "refs/heads/main", "github.ref_protected": "true",
-            "github.repository": "TheAnh-05-UIT/gitops-platform-workload-api", "needs.build.result": "success",
+            "github.repository_owner": "TheAnh-05-UIT", "needs.build.result": "success",
             "needs.scan.result": "success", "needs.scan.outputs.trivy_outcome": "success",
         } | changes
         for term in re.split(r"\s*&&\s*", self.jobs["publish"]["if"].strip()):
@@ -64,7 +88,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         for change in (
             {"github.event_name": "pull_request"}, {"github.event_name": "workflow_dispatch"},
             {"github.ref": "refs/heads/topic"}, {"github.ref": "refs/tags/v1"}, {"github.ref_protected": "false"},
-            {"github.repository": "someone/fork"}, {"needs.build.result": "failure"},
+            {"github.repository_owner": "someone"}, {"needs.build.result": "failure"},
             {"needs.scan.result": "failure"}, {"needs.scan.result": "skipped"}, {"needs.scan.result": "cancelled"},
             {"needs.scan.outputs.trivy_outcome": "failure"}, {"needs.scan.outputs.trivy_outcome": "skipped"},
             {"needs.scan.outputs.trivy_outcome": ""},
@@ -100,7 +124,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             "github.event_name == 'push'",
             "github.ref == 'refs/heads/main'",
             "github.ref_protected",
-            "github.repository == 'TheAnh-05-UIT/gitops-platform-workload-api'",
+            "github.repository_owner == 'TheAnh-05-UIT'",
             "needs.build.result == 'success'",
             "needs.scan.result == 'success'",
             "needs.scan.outputs.trivy_outcome == 'success'",
@@ -175,7 +199,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("Do not promote it yet", report["run"])
 
     def test_pr_job_installs_app_dependencies_before_running_tests(self):
-        commands = [step["run"] for step in self.jobs["validate-pr"]["steps"] if "run" in step]
+        commands = [step["run"] for step in self.callers["ci.yml"]["jobs"]["test"]["steps"] if "run" in step]
         suite = next(i for i, command in enumerate(commands) if "-m unittest discover" in command)
         self.assertTrue(any("-m pip install" in command and "-r requirements.txt" in command
                             for command in commands[:suite]))

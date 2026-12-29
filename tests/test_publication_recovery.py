@@ -13,7 +13,7 @@ from scripts import publication_receipt
 
 
 SOURCE = "a" * 40
-CANDIDATE = f"workload-api-candidate:{SOURCE}"
+CANDIDATE = f"service-candidate:{SOURCE}"
 MEDIA_TYPE = publication_receipt.MEDIA_TYPES[0]
 CONFIG = b'{"os":"linux","architecture":"amd64"}'
 IMAGE_ID = "sha256:" + hashlib.sha256(CONFIG).hexdigest()
@@ -56,9 +56,9 @@ class ReceiptRecoveryTests(unittest.TestCase):
         self.push_log = self.root / "push.log"
         self.push_log.write_text(f"{SOURCE}: digest: {self.digest} size: 123\n", encoding="utf-8")
         self.receipt = self.root / "publication-receipt.json"
-        repo = publication_receipt.REPOSITORY
+        repo = "theanh-05-uit/gitops-platform-workload-api"
         self.environ = {
-            "GITHUB_REPOSITORY": repo, "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": "42",
+            "IMAGE_REPOSITORY": f"ghcr.io/{repo}", "GITHUB_REPOSITORY": repo, "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": "42",
             "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
             "GITHUB_REF_PROTECTED": "true", "GITHUB_WORKFLOW_SHA": SOURCE,
             "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/ci.yml@refs/heads/main",
@@ -214,6 +214,8 @@ class ReceiptRecoveryTests(unittest.TestCase):
         for overrides, reason in (
             ({"GITHUB_RUN_ATTEMPT": "0"}, "Missing trusted workflow run identity"),
             ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, "requires the protected main publication workflow"),
+            ({"IMAGE_REPOSITORY": "ghcr.io/someone-else/image"}, "requires the protected main publication workflow"),
+            ({"GITHUB_REPOSITORY": "someone/fork"}, "requires the protected main publication workflow"),
             ({"GITHUB_WORKFLOW_SHA": "f" * 40}, "requires the protected main publication workflow"),
             ({"GITHUB_REF_PROTECTED": "false"}, "requires the protected main publication workflow"),
             ({"GITHUB_RUN_ID": "0"}, "Missing trusted workflow run identity"),

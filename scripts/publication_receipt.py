@@ -15,8 +15,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPOSITORY = "theanh-05-uit/gitops-platform-workload-api"
-WORKFLOW = ".github/workflows/ci.yml"
+OWNER = "theanh-05-uit"
 MEDIA_TYPES = (
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.oci.image.index.v1+json",
@@ -35,22 +34,30 @@ class RegistryUnavailable(PublicationError):
 
 
 def source(environ):
+    """Return the repository, workflow, commit and image repository of a trusted publication."""
     repo = environ.get("GITHUB_REPOSITORY", "").lower()
     sha = environ.get("GITHUB_SHA", "")
+    image = environ.get("IMAGE_REPOSITORY", "")
+    # In a reusable workflow this is still the workflow that called it.
+    workflow = re.fullmatch(
+        re.escape(repo) + r"/(\.github/workflows/[a-z0-9-]+\.yml)@refs/heads/main",
+        environ.get("GITHUB_WORKFLOW_REF", "").replace(environ.get("GITHUB_REPOSITORY", ""), repo, 1),
+    )
     if (
-        repo != REPOSITORY
+        not re.fullmatch(rf"{OWNER}/[a-z0-9._-]+", repo)
+        or not re.fullmatch(rf"ghcr\.io/{OWNER}/[a-z0-9._/-]+", image)
         or not re.fullmatch(r"[0-9a-f]{40}", sha)
         or environ.get("GITHUB_REF") != "refs/heads/main"
         or environ.get("GITHUB_REF_PROTECTED") != "true"
         or environ.get("GITHUB_EVENT_NAME") != "push"
-        or environ.get("GITHUB_WORKFLOW_REF", "").lower() != f"{repo}/{WORKFLOW}@refs/heads/main"
+        or workflow is None
         or environ.get("GITHUB_WORKFLOW_SHA") != sha
     ):
         raise PublicationError("Receipt requires the protected main publication workflow")
     for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
         if not re.fullmatch(r"[1-9][0-9]*", environ.get(name, "")):
             raise PublicationError("Missing trusted workflow run identity")
-    return sha
+    return repo, workflow[1], sha, image
 
 
 def archive_config_digest(archive, image):
@@ -83,15 +90,15 @@ def push_digest(output, sha):
 
 
 def make_receipt(environ, pushed, observed):
-    sha = source(environ)
+    repository, workflow, sha, image = source(environ)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", pushed) or pushed != observed:
         raise PublicationError("Pushed digest and observed manifest do not agree")
     run_id = int(environ.get("GITHUB_RUN_ID", "0"))
     attempt = int(environ["GITHUB_RUN_ATTEMPT"])
     return {
-        "version": 1, "repository": REPOSITORY, "workflow": WORKFLOW,
+        "version": 1, "repository": repository, "workflow": workflow,
         "sha": sha, "run_id": run_id, "run_attempt": attempt,
-        "image": f"ghcr.io/{REPOSITORY}:{sha}", "digest": observed,
+        "image": f"{image}:{sha}", "digest": observed,
         "published_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
@@ -102,12 +109,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Registry:
-    def __init__(self, actor, credential, opener=None):
+    def __init__(self, repository, actor, credential, opener=None):
         if not actor or not credential:
             raise PublicationError("Missing GHCR publisher authentication")
+        self.repository = repository.removeprefix("ghcr.io/")
         self.opener = opener or urllib.request.build_opener(NoRedirect()).open
         basic = base64.b64encode(f"{actor}:{credential}".encode()).decode()
-        query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{REPOSITORY}:pull"})
+        query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{self.repository}:pull"})
         data = self.read(f"/token?{query}", f"Basic {basic}")[0]
         token = json.loads(data).get("token")
         if not isinstance(token, str) or not token:
@@ -136,7 +144,7 @@ class Registry:
             raise RegistryUnavailable("GHCR request failed or timed out") from None
 
     def manifest(self, reference, *, image_id=None):
-        result = self.read(f"/v2/{REPOSITORY}/manifests/{reference}", self.authorization, missing=True)
+        result = self.read(f"/v2/{self.repository}/manifests/{reference}", self.authorization, missing=True)
         if result is None:
             return None
         body, headers = result
@@ -204,7 +212,7 @@ def verify_archive(archive, sha, expected_hash, expected_image):
         raise PublicationError("Original tested image archive is unavailable") from None
     if actual_hash != expected_hash:
         raise PublicationError("Original tested image archive checksum mismatch")
-    if archive_config_digest(archive, f"workload-api-candidate:{sha}") != expected_image:
+    if archive_config_digest(archive, f"service-candidate:{sha}") != expected_image:
         raise PublicationError("Original tested image config ID mismatch")
 
 
@@ -230,9 +238,9 @@ def main():
         if args.action == "archive-config-digest":
             print(archive_config_digest(args.archive, args.image))
             return 0
-        sha = source(os.environ)
+        _, _, sha, image = source(os.environ)
         def registry_client():
-            return Registry(os.environ.get("GHCR_PUBLISHER"), os.environ.get("GHCR_TOKEN"))
+            return Registry(image, os.environ.get("GHCR_PUBLISHER"), os.environ.get("GHCR_TOKEN"))
 
         if args.action == "check-tag":
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image_id):
