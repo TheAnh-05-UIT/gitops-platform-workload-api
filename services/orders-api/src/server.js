@@ -58,7 +58,8 @@ const routes = {
 export function createApp(pool, metrics = new Metrics()) {
   return createServer(async (request, response) => {
     const started = performance.now();
-    const { pathname } = new URL(request.url, 'http://localhost');
+    // URL() throws on paths such as "//". An exception here would stop the process.
+    const [pathname] = request.url.split('?');
     if (request.method === 'GET' && pathname === '/metrics') {
       response.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' }).end(metrics.render());
       return;
