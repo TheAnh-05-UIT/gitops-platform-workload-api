@@ -19,6 +19,7 @@ REPO = "TheAnh-05-UIT/gitops-platform-workload-api"
 ENV = {
     "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "42",
     "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+    "GITHUB_REF_PROTECTED": "true", "GITHUB_WORKFLOW_SHA": SHA,
     "GITHUB_WORKFLOW_REF": f"{REPO}/.github/workflows/ci.yml@refs/heads/main",
 }
 
