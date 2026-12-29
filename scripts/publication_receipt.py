@@ -45,11 +45,11 @@ def source(environ):
         or environ.get("GITHUB_EVENT_NAME") != "push"
         or environ.get("GITHUB_WORKFLOW_REF", "").lower() != f"{repo}/{WORKFLOW}@refs/heads/main"
         or environ.get("GITHUB_WORKFLOW_SHA") != sha
-        or environ.get("GITHUB_RUN_ATTEMPT") != "1"
     ):
-        raise PublicationError("Receipt requires the original attempt of the protected main publication workflow")
-    if not re.fullmatch(r"[1-9][0-9]*", environ.get("GITHUB_RUN_ID", "")):
-        raise PublicationError("Missing trusted workflow run identity")
+        raise PublicationError("Receipt requires the protected main publication workflow")
+    for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        if not re.fullmatch(r"[1-9][0-9]*", environ.get(name, "")):
+            raise PublicationError("Missing trusted workflow run identity")
     return sha
 
 
@@ -177,6 +177,25 @@ def confirm_publication(registry_client, sha, pushed, image_id):
             time.sleep(delay)
 
 
+def existing_publication(registry_client, sha, image_id):
+    """Return the digest already published for this commit, or None when the tag is free.
+
+    The image ID covers the configuration and every layer, so an equal ID means the
+    tag already holds the image that was tested and scanned in this run.
+    """
+    published = registry_client().manifest(sha)
+    if published is None:
+        return None
+    try:
+        return registry_client().manifest(sha, image_id=image_id)[0]
+    except RegistryUnavailable:
+        raise
+    except PublicationError:
+        raise PublicationError(
+            "Source tag already holds a different image. Re-run only the failed jobs, or publish a new commit"
+        ) from None
+
+
 def verify_archive(archive, sha, expected_hash, expected_image):
     try:
         with archive.open("rb") as stream:
@@ -192,13 +211,16 @@ def verify_archive(archive, sha, expected_hash, expected_image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
-    subparsers.add_parser("check-absent")
+    check = subparsers.add_parser("check-tag")
+    check.add_argument("--image-id", required=True)
     archive = subparsers.add_parser("archive-config-digest")
     archive.add_argument("--archive", required=True, type=Path)
     archive.add_argument("--image", required=True)
     record = subparsers.add_parser("record")
     record.add_argument("--archive", required=True, type=Path)
-    record.add_argument("--push-log", required=True, type=Path)
+    published = record.add_mutually_exclusive_group(required=True)
+    published.add_argument("--push-log", type=Path)
+    published.add_argument("--existing-digest", help="Digest reported by check-tag for an image that is already there")
     record.add_argument("--output", required=True, type=Path)
     record.add_argument("--archive-sha", required=True)
     record.add_argument("--image-id", required=True)
@@ -212,17 +234,17 @@ def main():
         def registry_client():
             return Registry(os.environ.get("GHCR_PUBLISHER"), os.environ.get("GHCR_TOKEN"))
 
-        if args.action == "check-absent":
-            if registry_client().manifest(sha) is not None:
-                raise PublicationError("Source tag already exists. Reconcile the original run and receipt without republishing")
-            print("Source tag is absent")
+        if args.action == "check-tag":
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image_id):
+                raise PublicationError("Invalid scanned image handoff identity")
+            print(existing_publication(registry_client, sha, args.image_id) or "absent")
             return 0
         if not (re.fullmatch(r"[0-9a-f]{64}", args.archive_sha)
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", args.image_id)
                 and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.scanner_version)):
             raise PublicationError("Invalid scanned image handoff identity")
         verify_archive(args.archive, sha, args.archive_sha, args.image_id)
-        pushed = push_digest(args.push_log.read_text(encoding="utf-8"), sha)
+        pushed = args.existing_digest or push_digest(args.push_log.read_text(encoding="utf-8"), sha)
         observed, media_type = confirm_publication(registry_client, sha, pushed, args.image_id)
         receipt = make_receipt(os.environ, pushed, observed) | {
             "media_type": media_type, "archive_sha256": args.archive_sha,
