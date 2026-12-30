@@ -1,8 +1,8 @@
 name: Release a service image
 
 # Services in this repository call this file from the same commit. A service in another
-# repository must pin a full commit SHA. The caller job must be named "release", because
-# the promotion guard checks the job names.
+# repository must pin a full commit SHA. Name the caller job after the service. The
+# promotion guard expects "<service> / <job>", and required checks need unique names.
 on:
   workflow_call:
     inputs:
@@ -88,7 +88,6 @@ jobs:
   scan:
     name: Scan image
     needs: build
-    if: needs.build.outputs.artifact_id != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

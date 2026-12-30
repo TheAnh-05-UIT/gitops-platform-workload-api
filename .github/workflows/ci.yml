@@ -3,7 +3,7 @@ name: Release workload API
 on:
   push:
     branches: [main]
-    paths: [workload_api/**, tests/**, scripts/**, Dockerfile, 'requirements*', .github/workflows/ci.yml, .github/workflows/release-service.yml]
+    paths: [workload_api/**, tests/**, scripts/**, Dockerfile, .dockerignore, 'requirements*', .github/workflows/ci.yml, .github/workflows/release-service.yml]
   pull_request:
     branches: [main]
 
@@ -25,6 +25,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -v
 
   release:
+    name: workload-api
     needs: test
     uses: ./.github/workflows/release-service.yml
     with:

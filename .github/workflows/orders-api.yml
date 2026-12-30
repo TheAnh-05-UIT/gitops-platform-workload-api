@@ -21,6 +21,7 @@ jobs:
       - run: bash services/orders-api/test.sh
 
   release:
+    name: orders-api
     needs: test
     uses: ./.github/workflows/release-service.yml
     with:

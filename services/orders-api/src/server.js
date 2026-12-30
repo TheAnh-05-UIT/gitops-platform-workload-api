@@ -10,10 +10,16 @@ class BadRequest extends Error {}
 
 async function readOrder(request) {
   let body = '';
-  for await (const chunk of request) {
-    body += chunk;
-    if (body.length > MAX_BODY) throw new BadRequest('Body is too large');
+  try {
+    for await (const chunk of request) {
+      body += chunk;
+      if (body.length > MAX_BODY) break;
+    }
+  } catch {
+    // The client closed the connection. A 5xx here would count against a canary.
+    throw new BadRequest('Body is incomplete');
   }
+  if (body.length > MAX_BODY) throw new BadRequest('Body is too large');
   let order;
   try {
     order = JSON.parse(body);
@@ -23,7 +29,8 @@ async function readOrder(request) {
   const { item, quantity, note = '' } = order ?? {};
   if (typeof item !== 'string' || item.length < 1 || item.length > 100
       || !Number.isInteger(quantity) || quantity < 1 || quantity > 1000
-      || typeof note !== 'string' || note.length > 200) {
+      || typeof note !== 'string' || note.length > 200
+      || (item + note).includes('\0')) { // PostgreSQL text cannot hold NUL.
     throw new BadRequest('Expected item, quantity from 1 to 1000, and an optional note');
   }
   return [item, quantity, note];
