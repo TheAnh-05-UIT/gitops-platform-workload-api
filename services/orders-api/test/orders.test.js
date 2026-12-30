@@ -1,6 +1,7 @@
 // These tests need PostgreSQL. Run them with test.sh.
 import assert from 'node:assert/strict';
 import { get } from 'node:http';
+import { connect } from 'node:net';
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,4 +110,18 @@ test('an unusual path gets an answer and does not stop the process', async () =>
     });
     assert.equal(status, path.startsWith('/orders') ? 200 : 404, path);
   }
+});
+
+test('a client cannot cause a server error, which would stop a canary', async () => {
+  const errors = async () => (await (await fetch(`${url}/metrics`)).text()).match(/requests_total\{route="orders",status_class="5xx"\} (\d+)/)?.[1] ?? '0';
+  const start = await errors();
+  for (const order of [{ item: 'a\u0000b', quantity: 1 }, { item: 'a', quantity: 1, note: '\u0000' }]) {
+    assert.equal((await fetch(`${url}/orders`, { method: 'POST', body: JSON.stringify(order) })).status, 400);
+  }
+  await new Promise((resolve) => {
+    const socket = connect(server.address().port, '127.0.0.1', () => {
+      socket.write('POST /orders HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{"item"', () => setTimeout(() => socket.destroy(), 100));
+    }).on('close', () => setTimeout(resolve, 200));
+  });
+  assert.equal(await errors(), start);
 });
