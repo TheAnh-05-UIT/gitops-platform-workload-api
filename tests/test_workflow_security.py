@@ -61,13 +61,25 @@ class WorkflowSecurityTests(unittest.TestCase):
                 self.assertEqual(set(caller["jobs"]), {"test", "release"})
                 release = caller["jobs"]["release"]
                 # The guard requires this job name and refuses a run without the tests.
-                self.assertEqual(set(release), {"needs", "uses", "with", "secrets"})
+                self.assertEqual(set(release), {"name", "needs", "uses", "with", "secrets"})
+                self.assertEqual(release["name"], release["with"]["service"])
                 self.assertEqual((release["needs"], release["uses"]), ("test", f"./{RELEASE.as_posix()}"))
                 self.assertTrue(Path(release["with"]["smoke-script"]).is_file())
                 self.assertTrue((Path(release["with"]["context"]) / "Dockerfile").is_file())
                 self.assertNotIn("continue-on-error", caller["jobs"]["test"])
                 names.add(release["with"]["image-repository"])
         self.assertEqual(len(names), len(self.callers))
+
+    def test_required_checks_have_unique_names_and_always_report(self):
+        """GitHub cannot tell equal names apart, never reports a filtered workflow, and counts a skipped job as passed."""
+        checks = []
+        for filename, caller in self.callers.items():
+            self.assertFalse({"paths", "paths-ignore"} & set(caller["on"]["pull_request"]), filename)
+            self.assertNotIn("if", caller["jobs"]["test"])
+            checks.append(caller["jobs"]["test"]["name"])
+            checks += [f'{caller["jobs"]["release"].get("name", "release")} / {job["name"]}' for job in self.jobs.values()]
+        self.assertEqual(len(checks), len(set(checks)), checks)
+        self.assertNotIn("if", self.jobs["scan"])
 
     def publishes(self, **changes):
         """Evaluate the publish condition, which must stay a plain conjunction."""
